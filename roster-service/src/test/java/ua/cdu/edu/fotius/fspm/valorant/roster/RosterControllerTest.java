@@ -15,6 +15,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import ua.cdu.edu.fotius.fspm.valorant.roster.infrastructure.rest.RosterController;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 @MicronautTest
@@ -122,6 +124,69 @@ class RosterControllerTest {
             var ex = assertThrows(HttpClientResponseException.class,
                     () -> client.toBlocking().exchange(slotReq, String.class));
             assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+        }
+
+        @Test
+        @DisplayName("WHEN adding a sixth member THEN 409 Conflict and the roster stays unchanged")
+        void testFullRosterReturns409() throws Exception {
+            String token = authToken();
+            var agents = List.of("jett", "omen", "sage", "sova", "viper");
+            for (int slot = 1; slot <= agents.size(); slot++) {
+                var addReq = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/agents",
+                        new RosterController.AddAgentRequest(slot, "p-%03d".formatted(slot), agents.get(slot - 1)))
+                    .header("Authorization", "Bearer " + token);
+                client.toBlocking().exchange(addReq, String.class);
+            }
+
+            var getReq = HttpRequest.GET("/api/v1/rosters/" + TEST_ROSTER_ID)
+                .header("Authorization", "Bearer " + token);
+            var before = client.toBlocking().retrieve(getReq, RosterController.RosterResponseDto.class);
+            var sixthMemberReq = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/agents",
+                    new RosterController.AddAgentRequest(null, "p-001", "raze"))
+                .header("Authorization", "Bearer " + token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                    () -> client.toBlocking().exchange(sixthMemberReq, String.class));
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+            assertEquals("ROSTER_FULL", ex.getResponse().getBody(RosterController.ErrorDto.class).orElseThrow().code());
+            assertEquals(5, before.members().size());
+            assertEquals(before, client.toBlocking().retrieve(getReq, RosterController.RosterResponseDto.class));
+        }
+
+        @Test
+        @DisplayName("WHEN adding or removing an agent in LOCKED THEN 409 Conflict and the roster stays unchanged")
+        void testLockedRosterChangesReturn409() throws Exception {
+            String token = authToken();
+            var agents = List.of("jett", "omen");
+            for (int slot = 1; slot <= agents.size(); slot++) {
+                var addReq = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/agents",
+                        new RosterController.AddAgentRequest(slot, "p-%03d".formatted(slot), agents.get(slot - 1)))
+                    .header("Authorization", "Bearer " + token);
+                client.toBlocking().exchange(addReq, String.class);
+            }
+            var lockReq = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/lock", "")
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+            client.toBlocking().exchange(lockReq);
+
+            var getReq = HttpRequest.GET("/api/v1/rosters/" + TEST_ROSTER_ID)
+                .header("Authorization", "Bearer " + token);
+            var before = client.toBlocking().retrieve(getReq, RosterController.RosterResponseDto.class);
+            var addReq = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/agents",
+                    new RosterController.AddAgentRequest(3, "p-003", "sage"))
+                .header("Authorization", "Bearer " + token);
+            var removeReq = HttpRequest.DELETE("/api/v1/rosters/" + TEST_ROSTER_ID + "/agents/jett")
+                .header("Authorization", "Bearer " + token);
+
+            for (var request : List.of(addReq, removeReq)) {
+                var ex = assertThrows(HttpClientResponseException.class,
+                        () -> client.toBlocking().exchange(request, String.class));
+                assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+                assertEquals("ROSTER_NOT_IN_DRAFT", ex.getResponse().getBody(RosterController.ErrorDto.class).orElseThrow().code());
+                assertEquals(before, client.toBlocking().retrieve(getReq, RosterController.RosterResponseDto.class));
+            }
+            assertEquals("LOCKED", before.status());
+            assertEquals(2, before.members().size());
         }
 
         @Test

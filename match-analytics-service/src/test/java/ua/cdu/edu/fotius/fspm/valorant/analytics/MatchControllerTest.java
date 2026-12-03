@@ -11,6 +11,7 @@ import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.test.annotation.MockBean;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -29,6 +30,11 @@ class MatchControllerTest {
     RankCalculatorClient rankCalculatorClient;
     @Inject
     RosterServiceClient rosterServiceClient;
+
+    @BeforeEach
+    void resetClients() {
+        Mockito.reset(rankCalculatorClient, rosterServiceClient);
+    }
 
     @MockBean(RankCalculatorClient.class)
     RankCalculatorClient mockRankCalculatorClient() {
@@ -58,6 +64,17 @@ class MatchControllerTest {
         assertNotNull(res.body());
         assertEquals(25, res.body().deltaRR());
         assertEquals("PROMOTED", res.body().tierStatus());
+        Mockito.verify(rosterServiceClient).archiveRoster("r-101", "Bearer jwt-token-for-ProGamer#EUW");
+
+        var history = client.toBlocking().retrieve(HttpRequest.GET("/api/v1/matches/history/p-001"),
+            MatchController.MatchHistoryItemDto[].class);
+        var saved = java.util.Arrays.stream(history)
+            .filter(item -> item.matchId().equals(res.body().matchId()))
+            .findFirst().orElseThrow();
+        assertEquals("Ascent", saved.mapName());
+        assertEquals("WIN", saved.result());
+        assertEquals(25, saved.deltaRR());
+        assertEquals("PROMOTED", saved.tierStatus());
     }
 
     @Test
@@ -189,5 +206,20 @@ class MatchControllerTest {
 
         assertEquals(HttpStatus.OK, res.getStatus());
         assertNotNull(res.body());
+    }
+
+    @Test
+    @DisplayName("GIVEN impossible statistics WHEN submitted THEN rejects before calling external services")
+    void testInvalidStatisticsReturns400BeforeSideEffects() {
+        var payload = new MatchController.MatchSubmissionRequest("r-101", "p-001", "Ascent", true,
+            5, 22, 25, 5, 310, false);
+        var request = HttpRequest.POST("/api/v1/matches/submit", payload)
+            .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+
+        var failure = assertThrows(HttpClientResponseException.class,
+            () -> client.toBlocking().exchange(request, String.class));
+
+        assertEquals(HttpStatus.BAD_REQUEST, failure.getStatus());
+        Mockito.verifyNoInteractions(rankCalculatorClient, rosterServiceClient);
     }
 }
