@@ -41,8 +41,13 @@
    * `application/` — `RosterApplicationService` (оркестрація Use Cases через `jakarta.inject`).
    * `infrastructure/` — `JdbiRosterRepository` (JDBI 3 + HikariCP) та `RosterController` (REST, HAL `_links`, Micronaut Validation).
 2. **`match-analytics-service` (Лабораторна робота №1 — Рефакторинг у DDD):**
-   * Навмисно реалізований у стилі *Transaction Script* (SQL через JDBI 3 прямо в `MatchController`).
-   * **Завдання:** винести бізнес-логіку та інваріанти в доменну модель, виділити порт репозиторію та `MatchApplicationService` за зразком `roster-service`.
+   * `domain/model/` — агрегат `Match`, незмінні об'єкти-значення `MatchStats` і `MatchRating`, короткий запис історії `MatchHistoryEntry`. `Match.create()` перевіряє реквізити матчу, `recordRating()` додає рейтинг один раз, `getRating()` забороняє збереження без розрахованого рейтингу. Домен не залежить від HTTP, JDBI чи Micronaut.
+   * `domain/repository/MatchRepository` — порт із методами `save()` для збереження та `findByPlayerId()` для читання історії.
+   * `application/MatchApplicationService` — `submitMatch()` перевіряє стан ростеру, викликає `RankCalculatorClient`, архівує ростер через `RosterServiceClient` і зберігає матч. `getMatchHistory()` читає історію через порт репозиторію. `MatchSubmissionException` описує причину невдалого сценарію без HTTP-статусів.
+   * `infrastructure/persistence/JdbiMatchRepository` — єдина реалізація порту: два `INSERT` виконуються в одній SQL-транзакції, а `SELECT` із `JOIN` читає історію. Значення передаються через іменовані SQL-параметри.
+   * `infrastructure/rest/MatchController` — перевірка заголовка авторизації, мапінг DTO, виклик application-сервісу та перетворення помилок на HTTP-відповіді. Контракт `POST /api/v1/matches/submit` і `GET /api/v1/matches/history/{playerId}` збережений.
+   * `@Singleton` і конструктори з `jakarta.inject.Inject` підключають залежності через Micronaut DI. Наявні HTTP-клієнти використовуються напряму з application-сервісу; додаткові інтерфейси для єдиної реалізації не створюються.
+   * Архівація іншого сервісу не входить у SQL-транзакцію: якщо збереження матчу падає, application-сервіс намагається виконати `unarchive`. Збій самої компенсації записується в журнал; повної розподіленої атомарності цей підхід не гарантує.
 3. **`rank-calculator-service` (Лабораторна робота №2 — Перехід на DI):**
    * Використовує `@FunctionalInterface RatingPolicy` зі статичним методом `defaultCompetitivePolicy`.
    * **Завдання:** перевести розрахунок рейтингу на інжектовані `@Singleton` біни через `jakarta.inject` з конфігурованими коефіцієнтами.
