@@ -4,7 +4,6 @@ import java.util.Objects;
 import java.util.UUID;
 import ua.cdu.edu.fotius.fspm.valorant.analytics.domain.exception.DomainException;
 
-/** Aggregate root: a player's match submission and its calculated rating. */
 public final class Match {
     private final String id;
     private final String rosterId;

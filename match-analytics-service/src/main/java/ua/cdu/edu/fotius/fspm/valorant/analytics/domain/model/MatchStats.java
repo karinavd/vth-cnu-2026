@@ -2,7 +2,6 @@ package ua.cdu.edu.fotius.fspm.valorant.analytics.domain.model;
 
 import ua.cdu.edu.fotius.fspm.valorant.analytics.domain.exception.DomainException;
 
-/** Immutable statistics; the limits agree with the rank-calculator contract. */
 public record MatchStats(boolean isWin, int roundMargin, int kills, int deaths,
                          int assists, int combatScore, boolean isAfk) {
     public MatchStats {

@@ -46,7 +46,6 @@ public class MatchApplicationService {
         try {
             matchRepository.save(match);
         } catch (Exception ex) {
-            // HTTP archiving is outside the SQL transaction; compensate on persistence failure.
             try {
                 rosterClient.unarchiveRoster(rosterId, authorization);
             } catch (Exception compensationFailure) {
