@@ -28,6 +28,8 @@ subprojects {
     tasks.withType<Test> {
         useJUnitPlatform()
         maxHeapSize = "384m"
+        // Keep JDBC startup independent of the host's time zone.
+        systemProperty("user.timezone", "UTC")
     }
 
     extensions.configure<JavaPluginExtension> {

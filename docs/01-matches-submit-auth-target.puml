@@ -1,0 +1,33 @@
+@startuml
+title POST /api/v1/matches/submit — цільовий фрагмент 401 / 403 із завдання
+skinparam defaultFontName Segoe UI
+skinparam defaultFontSize 14
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam activityBackgroundColor #FFF7ED
+skinparam activityBorderColor #9A3412
+skinparam swimlaneTitleBackgroundColor #FFEDD5
+
+|Frontend SPA (Client)|
+start
+:POST /api/v1/matches/submit\nAuthorization: Bearer <JWT>;
+|match-analytics-service|
+if (Bearer JWT присутній і дійсний?\nПідпис, строк дії, issuer / audience) then ([ні])
+  :HTTP 401 Unauthorized;
+  |Frontend SPA (Client)|
+  :Показати помилку авторизації;
+  stop
+else ([так])
+  |match-analytics-service|
+  if (Ідентифікований користувач має\nправо submit за узгодженою політикою?) then ([ні])
+    :HTTP 403 Forbidden;
+    |Frontend SPA (Client)|
+    :Показати відмову в доступі;
+    stop
+  else ([так])
+    |match-analytics-service|
+    :Продовжити основну діаграму:\nGET roster → перевірка status →\nрейтинг → archive → транзакція БД\n→ за потреби unarchive;
+    stop
+  endif
+endif
+@enduml

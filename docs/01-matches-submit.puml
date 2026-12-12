@@ -1,0 +1,152 @@
+@startuml
+title POST /api/v1/matches/submit — поточна реалізація репозиторію
+skinparam defaultFontName Segoe UI
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam activity {
+  BackgroundColor #EFF6FF
+  BorderColor #334155
+  DiamondBackgroundColor #FEF3C7
+  DiamondBorderColor #92400E
+  StartColor #334155
+  EndColor #334155
+}
+skinparam swimlaneTitleBackgroundColor #DBEAFE
+skinparam ArrowColor #475569
+
+|Frontend SPA (Client)|
+|match-analytics-service|
+|roster-service|
+|rank-calculator-service|
+|analytics_db|
+|Frontend SPA (Client)|
+start
+:Зібрати MatchSubmissionRequest;\nвзяти token із localStorage;
+if (Є currentRoster, числові stats\nі HAL _links.submit_match?) then ([так])
+  :POST /api/v1/matches/submit\nза submit_match.href\nAuthorization: Bearer <token>\nContent-Type: application/json;
+else ([ні])
+  :Показати локальну помилку форми;
+  stop
+endif
+
+|match-analytics-service|
+:MatchController.submitMatch(request, authHeader);
+if (Authorization непорожній\nі починається з "Bearer "?) then ([так])
+else ([ні])
+  :HTTP 401 Unauthorized;
+  |Frontend SPA (Client)|
+  :Показати помилку авторизації;
+  stop
+endif
+|match-analytics-service|
+:REST GET /api/v1/rosters/{rosterId}\nRosterServiceClient.getRoster()\nПередати Authorization;
+
+|roster-service|
+:JwtAuthenticationFilter:\nперевірити mock-токен\nчерез JwtTokenService.isValidToken();
+if (Токен має префікс\njwt-token-for-?) then ([так])
+  :RosterController.getRoster()\n→ RosterApplicationService.getRoster()\n→ RosterRepository.findById();
+  if (Ростер знайдено?) then ([так])
+    :HTTP 200 + RosterResponse\nзі status та HAL _links;
+  else ([ні])
+    :HTTP 404 Not Found;
+  endif
+else ([ні])
+  :HTTP 401 Unauthorized;
+endif
+
+|match-analytics-service|
+if (GET завершився успішно?) then ([так])
+else ([HTTP 404 / 401 / інша помилка])
+  :HTTP 400 Bad Request\n404 → Roster not found;\nрешта → Could not verify roster status;
+  |Frontend SPA (Client)|
+  :Показати помилку подання матчу;
+  stop
+endif
+|match-analytics-service|
+switch (roster.status)
+case ([ARCHIVED])
+  :HTTP 409 Conflict\nMatch already submitted;
+  |Frontend SPA (Client)|
+  :Показати Match Already Submitted;
+  stop
+case ([DRAFT / інший стан])
+  |match-analytics-service|
+  :HTTP 400 Bad Request\nRoster must be LOCKED;
+  |Frontend SPA (Client)|
+  :Показати помилку стану ростеру;
+  stop
+case ([LOCKED])
+  |match-analytics-service|
+  :Згенерувати matchId = UUID;\nREST POST /internal/v1/calculate-rating\nRankCalculatorClient.calculateRating(stats);
+endswitch
+
+|rank-calculator-service|
+:RankController.calculateRating():\nперевірити @Valid stats;\nRatingPolicy::defaultCompetitivePolicy\nобчислює deltaRR та tierStatus;
+if (Обчислення успішне?) then ([так])
+  :HTTP 200\n{deltaRR, tierStatus};
+else ([помилка валідації / обчислення])
+  :Повернути помилку HTTP;
+  |match-analytics-service|
+  :Виняток клієнта не перехоплюється\nв submitMatch();\nтипово HTTP 500 від Micronaut;
+  |Frontend SPA (Client)|
+  :Показати помилку подання матчу;
+  stop
+endif
+
+|match-analytics-service|
+:REST POST /api/v1/rosters/{rosterId}/archive\nRosterServiceClient.archiveRoster()\nПередати Authorization;
+|roster-service|
+:Перевірити токен;\nRosterApplicationService.archive()\n→ Roster.archive()\n→ RosterRepository.save();
+:Повернути HTTP 204 після збереження\nARCHIVED у roster_db\nабо помилку HTTP;
+|match-analytics-service|
+switch (Результат archive)
+case ([HTTP 409])
+  :HTTP 409 Conflict\nРостер уже архівовано;
+  |Frontend SPA (Client)|
+  :Показати Match Already Submitted;
+  stop
+case ([інша помилка / збій зв'язку])
+  |match-analytics-service|
+  :HTTP 400 Bad Request\nFailed to archive roster;
+  |Frontend SPA (Client)|
+  :Показати помилку;\nзапис матчу не виконувався;
+  stop
+case ([HTTP 204])
+  |match-analytics-service|
+  :jdbi.useTransaction(handle → ...)\nпочати локальну транзакцію;
+endswitch
+
+|analytics_db|
+:BEGIN;\nINSERT INTO matches (...);\nINSERT INTO match_players (...);
+if (Обидва INSERT та COMMIT успішні?) then ([так])
+  :COMMIT;\nматч і статистику зафіксовано;
+else ([виняток збереження])
+  :ROLLBACK локальної транзакції\nчерез JDBI;
+  |match-analytics-service|
+  :Компенсаційний REST-виклик\nPOST /api/v1/rosters/{rosterId}/unarchive\nRosterServiceClient.unarchiveRoster()\nПередати Authorization;
+  |roster-service|
+  :Перевірити токен;\nRosterApplicationService.unarchive()\n→ Roster.unarchive()\n→ RosterRepository.save();
+  if (Компенсація успішна?) then ([так])
+    :ARCHIVED → DRAFT у roster_db;\nHTTP 204 No Content;
+  else ([помилка])
+    :Повернути помилку;\nстан ростеру не гарантований;
+  endif
+  |match-analytics-service|
+  :При збої компенсації — log.warn;\nв обох випадках HTTP 500\nFailed to persist match;
+  |Frontend SPA (Client)|
+  :Показати помилку подання матчу;
+  stop
+endif
+
+|match-analytics-service|
+:HTTP 200 OK\nMatchSubmissionResponse\n{matchId, deltaRR, tierStatus};
+|Frontend SPA (Client)|
+:Перевірити res.ok та isValidMatchResult();\nпоказати результат через renderMatchResult();
+:loadRoster(): REST GET /api/v1/rosters/r-101\nAuthorization + X-Player-Id;
+|roster-service|
+:Перевірити токен; прочитати ростер;\nHTTP 200 + HAL зі status = ARCHIVED\nабо помилка оновлення;
+|Frontend SPA (Client)|
+:Оновити ростер та доступні дії\nабо показати помилку його завантаження;
+stop
+@enduml
