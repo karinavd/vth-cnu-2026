@@ -246,7 +246,8 @@ public class RosterController {
         } else if (ex.getCode().startsWith("NOT_FOUND")) {
             status = HttpStatus.NOT_FOUND;
             log.warn("Domain error (not found): {} - {}", ex.getCode(), ex.getMessage());
-        } else if (ex.getCode().startsWith("SLOT_OCCUPIED")) {
+        } else if (ex.getCode().equals("ROSTER_NOT_IN_DRAFT")
+                || ex.getCode().startsWith("SLOT_OCCUPIED")) {
             status = HttpStatus.CONFLICT;
             log.warn("Domain error (conflict): {} - {}", ex.getCode(), ex.getMessage());
         } else if (ex.getCode().startsWith("ROSTER_ALREADY_ARCHIVED")) {

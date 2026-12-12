@@ -1,10 +1,29 @@
 import './style.css';
 import SEED_AGENTS from './assets/agents-seed.json';
 
+console.info('(с) Karyna Avdieieva - CNU 2026');
+
 const ROSTER_SERVICE = import.meta.env.VITE_ROSTER_SERVICE_URL;
 const ANALYTICS_SERVICE = import.meta.env.VITE_ANALYTICS_SERVICE_URL;
+const RANK_SERVICE = import.meta.env.VITE_RANK_CALCULATOR_SERVICE_URL;
 const MODE_NAME = import.meta.env.VITE_MODE_NAME || 'Development';
 let CURRENT_USER_ID = localStorage.getItem('user_id') || 'p-001';
+
+export async function prewarmCloudServices() {
+    const services = [...new Set([ROSTER_SERVICE, ANALYTICS_SERVICE, RANK_SERVICE]
+        .filter(url => url && url !== 'mock')
+        .map(url => url.replace(/\/+$/, '')))];
+    return Promise.allSettled(services.map(async baseUrl => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30000);
+        try {
+            const response = await fetch(`${baseUrl}/api/v1/health`, { signal: controller.signal });
+            if (!response.ok) throw new Error(`Health check failed (HTTP ${response.status})`);
+        } finally {
+            clearTimeout(timeout);
+        }
+    }));
+}
 
 // Resolves a HAL link href to an absolute URL. Server may emit either a
 // service-relative href ("/api/v1/rosters/...") or an absolute cross-service href
@@ -23,18 +42,21 @@ function mockServerLinks(roster) {
     const id = roster.id;
     const links = { self: { href: `/api/v1/rosters/${id}`, method: 'GET' } };
     const members = roster.members || [];
+    const isCaptain = roster.captainId === CURRENT_USER_ID;
     if (roster.status === 'DRAFT') {
         links.add_agent = { href: `/api/v1/rosters/${id}/agents`, method: 'POST' };
-        links.transfer_captain = { href: `/api/v1/rosters/${id}/captain`, method: 'PUT' };
-        if (members.length >= 5) links.lock_in = { href: `/api/v1/rosters/${id}/lock`, method: 'POST' };
+        if (isCaptain) {
+            links.transfer_captain = { href: `/api/v1/rosters/${id}/captain`, method: 'PUT' };
+            if (members.length >= 5) links.lock_in = { href: `/api/v1/rosters/${id}/lock`, method: 'POST' };
+        }
         for (const m of members) {
             links[`remove_agent_${m.agentKey}`] = { href: `/api/v1/rosters/${id}/agents/${m.agentKey}`, method: 'DELETE' };
         }
     } else if (roster.status === 'LOCKED') {
-        links.unlock = { href: `/api/v1/rosters/${id}/unlock`, method: 'POST' };
+        if (isCaptain) links.unlock = { href: `/api/v1/rosters/${id}/unlock`, method: 'POST' };
         links.submit_match = { href: `${ANALYTICS_SERVICE}/api/v1/matches/submit`, method: 'POST' };
     } else if (roster.status === 'ARCHIVED') {
-        links.unarchive = { href: `/api/v1/rosters/${id}/unarchive`, method: 'POST' };
+        if (isCaptain) links.unarchive = { href: `/api/v1/rosters/${id}/unarchive`, method: 'POST' };
     }
     return links;
 }
@@ -125,13 +147,13 @@ async function fetchRiotCatalog() {
     }
 }
 
-export async function loadRoster() {
+export async function loadRoster(link) {
     const envBadge = document.getElementById('env-mode-badge');
     if (envBadge) envBadge.innerText = `Mode: ${MODE_NAME}`;
     const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
 
     if (ROSTER_SERVICE === 'mock') { // For mock mode (no backend)
-        currentRoster = {
+        currentRoster ??= {
             id: "r-101",
             captainId: "p-001",
             mapName: "Ascent",
@@ -152,8 +174,9 @@ export async function loadRoster() {
     }
 
     try {
-        // Hardcoded roster URL with our fixed ID. In real life this would be provided from roster selection UI or by the component caller.
-        const res = await fetch(`${ROSTER_SERVICE}/api/v1/rosters/r-101`, {
+        // Follow HAL self after an action; use the demo roster URL for the initial load.
+        const res = await fetch(link ? resolveHalUrl(link.href) : `${ROSTER_SERVICE}/api/v1/rosters/r-101`, {
+            method: link?.method || 'GET',
             headers: { 
                 'X-Player-Id': CURRENT_USER_ID,
                 'Authorization': `Bearer ${token}`
@@ -282,6 +305,10 @@ export function renderRosterUI(roster, reason = 'unknown') {
     const actionsBox = document.getElementById('hateoas-actions');
     actionsBox.innerHTML = '';
 
+    if (roster._links?.transfer_captain) {
+        renderCaptainTransfer(roster, actionsBox);
+    }
+
     if (roster._links && roster._links.lock_in) {
         const btn = document.createElement('button');
         btn.id = 'lock-btn';
@@ -306,6 +333,85 @@ export function renderRosterUI(roster, reason = 'unknown') {
         btn.onclick = () => unarchiveRoster();
         actionsBox.appendChild(btn);
     }
+}
+
+function renderCaptainTransfer(roster, actionsBox) {
+    const form = document.createElement('form');
+    form.id = 'transfer-captain-form';
+    form.className = 'flex flex-wrap items-center gap-2';
+    form.innerHTML = `
+        <label for="new-captain-id" class="text-xs font-mono text-gray-300">New captain</label>
+        <select id="new-captain-id" name="newCaptainId" required
+                class="bg-valodark border border-gray-700 px-2 py-1 rounded text-gray-200 text-xs font-mono"></select>
+        <button id="transfer-captain-btn" type="submit"
+                class="bg-blue-600 hover:bg-blue-700 text-white font-teko text-lg tracking-wider px-4 py-1.5 clip-button uppercase disabled:opacity-50">
+            TRANSFER CAPTAIN
+        </button>
+        <span id="transfer-captain-error" role="alert" class="w-full text-xs text-red-300" hidden></span>
+    `;
+    const select = form.elements.newCaptainId;
+    const candidates = (roster.members || []).filter(member => member.playerId !== roster.captainId);
+    select.add(new Option(candidates.length ? 'Choose a player' : 'No other roster members', ''));
+    for (const member of candidates) {
+        select.add(new Option(member.playerTag || member.playerId, member.playerId));
+    }
+    const button = form.querySelector('button');
+    button.disabled = candidates.length === 0;
+    form.onsubmit = async (event) => {
+        event.preventDefault();
+        if (button.disabled || !select.value) return;
+        const errorBox = form.querySelector('[role="alert"]');
+        errorBox.hidden = true;
+        errorBox.textContent = '';
+        button.disabled = true;
+        select.disabled = true;
+        try {
+            await transferCaptain(roster, select.value);
+        } catch (error) {
+            errorBox.textContent = error.message || 'Captain transfer failed. Please try again.';
+            errorBox.hidden = false;
+        } finally {
+            button.disabled = false;
+            select.disabled = false;
+        }
+    };
+    actionsBox.appendChild(form);
+}
+
+async function transferCaptain(roster, newCaptainId) {
+    if (ROSTER_SERVICE === 'mock') {
+        roster.captainId = newCaptainId;
+        for (const member of roster.members) {
+            member.roleType = member.playerId === newCaptainId ? 'CAPTAIN' : 'PLAYER';
+        }
+        roster._links = mockServerLinks(roster);
+        renderRosterUI(roster);
+        return;
+    }
+
+    const link = roster._links.transfer_captain;
+    const res = await fetch(resolveHalUrl(link.href), {
+        method: link.method,
+        headers: {
+            'Content-Type': 'application/json',
+            'X-Player-Id': CURRENT_USER_ID,
+            'Authorization': `Bearer ${localStorage.getItem('jwt_token')}`
+        },
+        body: JSON.stringify({ newCaptainId })
+    });
+    if (!res.ok) {
+        const body = await res.text();
+        let message = body;
+        try {
+            const data = JSON.parse(body);
+            message = data?._embedded?.errors?.[0]?.message || data?.message || body;
+        } catch {
+            // Some API errors carry plain text instead of JSON.
+        }
+        throw new Error(`Captain transfer failed (HTTP ${res.status}): ${message || res.statusText || 'Please try again.'}`);
+    }
+
+    await loadRoster(roster._links.self);
 }
 
 function renderAgentCatalog() {
@@ -635,6 +741,7 @@ function renderMatchResult(data) {
 
 if (typeof window !== 'undefined') {
     document.addEventListener('DOMContentLoaded', () => {
+        prewarmCloudServices();
         fetchRiotCatalog();
         loadRoster();
     });

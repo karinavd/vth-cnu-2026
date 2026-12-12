@@ -13,6 +13,30 @@ servers:
     description: Rank Calculator Service (Stateless Internal Engine)
 
 paths:
+  /api/v1/health:
+    get:
+      summary: Check service availability and database connectivity where applicable
+      description: Public on all three services. Roster and analytics execute SELECT 1 against their own database; rank is stateless.
+      tags: [Observability]
+      security: []
+      responses:
+        '200':
+          description: Service is available; database connection works if required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: UP
+        '503':
+          description: Required database connection is unavailable (roster and analytics only)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: DOWN
+
   /api/v1/auth/login:
     post:
       summary: Authenticate player and issue JWT token
@@ -315,6 +339,15 @@ components:
       bearerFormat: JWT
 
   schemas:
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN]
+
     LoginRequest:
       type: object
       required: [playerTag, pin]

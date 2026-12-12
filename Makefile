@@ -1,15 +1,28 @@
 # Valorant Tactical Hub — Monorepo Automation Makefile
 GRADLE_VERSION := 9.9.1
 
+# Local Gradle targets use the wrapper and shell appropriate for the host OS.
+ifeq ($(OS),Windows_NT)
+GRADLEW := gradlew.bat
+DEV_ENV := set "VTH_ENVIRONMENT=dev" &&
+init test build run-roster run-analytics run-rank: SHELL := cmd.exe
+init test build run-roster run-analytics run-rank: .SHELLFLAGS := /c
+else
+GRADLEW := ./gradlew
+DEV_ENV := VTH_ENVIRONMENT=dev
+endif
+
 .PHONY: setup-gradle init up-db down-db test build build-docker run-roster run-analytics run-rank dev-frontend dev-mock dev-api deploy-cloud deploy-frontend
 
 # --- Підготовка проєкту та залежностей ---
 setup-gradle:
 	gradle wrapper --gradle-version $(GRADLE_VERSION) --distribution-type bin
+ifneq ($(OS),Windows_NT)
 	chmod +x gradlew
+endif
 
 init:
-	./gradlew classes testClasses
+	$(GRADLEW) classes testClasses
 	npm --prefix frontend install
 	npm --prefix open-api install
 
@@ -21,21 +34,21 @@ down-db:
 	docker compose down
 
 test:
-	./gradlew test
+	$(GRADLEW) test
 	npm --prefix frontend run test
 
 build:
-	./gradlew clean build
+	$(GRADLEW) clean build
 	npm --prefix frontend run test
 
 run-roster:
-	VTH_ENVIRONMENT=dev ./gradlew :roster-service:run
+	$(DEV_ENV) $(GRADLEW) :roster-service:run
 
 run-analytics:
-	VTH_ENVIRONMENT=dev ./gradlew :match-analytics-service:run
+	$(DEV_ENV) $(GRADLEW) :match-analytics-service:run
 
 run-rank:
-	VTH_ENVIRONMENT=dev ./gradlew :rank-calculator-service:run
+	$(DEV_ENV) $(GRADLEW) :rank-calculator-service:run
 
 dev-frontend:
 	npm --prefix frontend run dev
@@ -73,7 +86,8 @@ deploy-cloud: build-docker
 	ANALYTICS_URL=$$(gcloud run services describe match-analytics-service --region $$GCP_REGION --format='value(status.url)') && \
 	echo "Готово! URL сервісів для frontend/.env.cloud:" && \
 	echo "VITE_ROSTER_SERVICE_URL=$$ROSTER_URL" && \
-	echo "VITE_ANALYTICS_SERVICE_URL=$$ANALYTICS_URL"
+	echo "VITE_ANALYTICS_SERVICE_URL=$$ANALYTICS_URL" && \
+	echo "VITE_RANK_CALCULATOR_SERVICE_URL=$$RANK_URL"
 
 deploy-frontend:
 	npm --prefix frontend run deploy

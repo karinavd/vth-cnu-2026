@@ -1,10 +1,12 @@
 package ua.cdu.edu.fotius.fspm.valorant.roster;
 
+import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.json.JsonMapper;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.jdbi.v3.core.Jdbi;
@@ -14,6 +16,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import ua.cdu.edu.fotius.fspm.valorant.roster.infrastructure.rest.RosterController;
+
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,17 +33,20 @@ class RosterControllerTest {
     @Inject
     Jdbi jdbi;
 
-    private String authToken() throws Exception {
-        var loginReq = HttpRequest.POST("/api/v1/auth/login",
-                "{\"playerTag\":\"ProGamer#EUW\",\"pin\":\"1234\"}")
-                .header("Content-Type", "application/json");
-        var loginRes = client.toBlocking().exchange(loginReq, String.class);
-        assertEquals(HttpStatus.OK, loginRes.getStatus());
+    @Inject
+    JsonMapper jsonMapper;
 
-        String body = loginRes.body();
-        int start = body.indexOf("\"accessToken\":\"") + "\"accessToken\":\"".length();
-        int end = body.indexOf("\"", start);
-        return body.substring(start, end);
+    private String authToken() throws Exception {
+        return authToken("ProGamer#EUW");
+    }
+
+    private String authToken(String playerTag) {
+        var loginReq = HttpRequest.POST("/api/v1/auth/login",
+                new RosterController.LoginRequest(playerTag, "1234"));
+        var loginRes = client.toBlocking().exchange(loginReq, RosterController.LoginResponse.class);
+        assertEquals(HttpStatus.OK, loginRes.getStatus());
+        assertNotNull(loginRes.body());
+        return loginRes.body().accessToken();
     }
 
     private String createRoster(String token, String mapName) throws Exception {
@@ -332,6 +339,112 @@ class RosterControllerTest {
             assertEquals(HttpStatus.OK, getRes.getStatus());
             assertTrue(getRes.body().contains("\"members\":[]"),
                 "Expected empty members array in response, got: " + getRes.body());
+        }
+    }
+
+    @Nested
+    @DisplayName("GIVEN captain transfer errors: status, ErrorDto and unchanged aggregate")
+    class CaptainTransferErrorTests {
+
+        private String captainToken;
+
+        @BeforeEach
+        void addRosterMembers() throws Exception {
+            captainToken = authToken();
+            for (int slot = 1; slot <= 2; slot++) {
+                var request = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/agents",
+                        new RosterController.AddAgentRequest(slot, "p-00" + slot, slot == 1 ? "jett" : "omen"))
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + captainToken);
+                assertEquals(HttpStatus.OK, client.toBlocking().exchange(request).getStatus());
+            }
+        }
+
+        @Test
+        @DisplayName("WHEN a non-captain transfers captaincy THEN 403 with a safe ErrorDto")
+        void testNonCaptainTransferReturns403() throws Exception {
+            assertTransferError("p-002", authToken("Tactician#UA"), "p-001",
+                HttpStatus.FORBIDDEN, "FORBIDDEN_NOT_CAPTAIN",
+                "Only roster captain (p-001) can perform this action");
+        }
+
+        @Test
+        @DisplayName("WHEN the target player does not exist THEN 404 with a safe ErrorDto")
+        void testTransferToNonexistentPlayerReturns404() throws Exception {
+            assertTransferError("p-001", captainToken, "p-does-not-exist",
+                HttpStatus.NOT_FOUND, "NOT_FOUND_MEMBER",
+                "New captain must be a current member of the roster");
+        }
+
+        @Test
+        @DisplayName("WHEN the target player exists outside this roster THEN 404 with a safe ErrorDto")
+        void testTransferToPlayerOutsideRosterReturns404() throws Exception {
+            assertTransferError("p-001", captainToken, "p-003",
+                HttpStatus.NOT_FOUND, "NOT_FOUND_MEMBER",
+                "New captain must be a current member of the roster");
+        }
+
+        @Test
+        @DisplayName("WHEN the roster is LOCKED THEN 409 with a safe ErrorDto")
+        void testTransferInLockedRosterReturns409() throws Exception {
+            var lockRequest = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/lock", "")
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + captainToken);
+            assertEquals(HttpStatus.NO_CONTENT, client.toBlocking().exchange(lockRequest).getStatus());
+
+            assertTransferError("p-001", captainToken, "p-002",
+                HttpStatus.CONFLICT, "ROSTER_NOT_IN_DRAFT",
+                "Cannot transfer captain when roster status is LOCKED");
+        }
+
+        @Test
+        @DisplayName("WHEN the roster is ARCHIVED THEN 409 with a safe ErrorDto")
+        void testTransferInArchivedRosterReturns409() throws Exception {
+            var archiveRequest = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/archive", "")
+                .header("Authorization", "Bearer " + captainToken);
+            assertEquals(HttpStatus.NO_CONTENT, client.toBlocking().exchange(archiveRequest).getStatus());
+
+            assertTransferError("p-001", captainToken, "p-002",
+                HttpStatus.CONFLICT, "ROSTER_NOT_IN_DRAFT",
+                "Cannot transfer captain when roster status is ARCHIVED");
+        }
+
+        @Test
+        @DisplayName("WHEN the captain transfers to themselves THEN 400 with a safe ErrorDto")
+        void testSelfTransferReturns400() throws Exception {
+            assertTransferError("p-001", captainToken, "p-001",
+                HttpStatus.BAD_REQUEST, "SELF_CAPTAIN_TRANSFER",
+                "newCaptainId must differ from the current captain ID");
+        }
+
+        private RosterController.RosterResponseDto getTestRoster() {
+            var request = HttpRequest.GET("/api/v1/rosters/" + TEST_ROSTER_ID)
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + captainToken);
+            var response = client.toBlocking().exchange(request, RosterController.RosterResponseDto.class);
+            assertEquals(HttpStatus.OK, response.getStatus());
+            assertNotNull(response.body());
+            return response.body();
+        }
+
+        private void assertTransferError(String actorId, String token, String newCaptainId,
+                                         HttpStatus status, String code, String message) throws Exception {
+            var before = getTestRoster();
+            var request = HttpRequest.PUT("/api/v1/rosters/" + TEST_ROSTER_ID + "/captain",
+                    new RosterController.TransferCaptainRequest(newCaptainId))
+                .header("X-Player-Id", actorId)
+                .header("Authorization", "Bearer " + token);
+            var exception = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(request, Argument.STRING, Argument.STRING));
+
+            assertEquals(status, exception.getStatus());
+            String body = exception.getResponse().getBody(String.class).orElseThrow();
+            var error = jsonMapper.readValue(body, RosterController.ErrorDto.class);
+            assertEquals(new RosterController.ErrorDto(code, message), error);
+            // Exact fields and messages reject stack traces, exception names and framework envelopes.
+            var fields = jsonMapper.readValue(body, Argument.mapOf(String.class, String.class));
+            assertEquals(Map.of("code", code, "message", message), fields);
+            assertEquals(before, getTestRoster(), "Rejected transfer must not change roles, status or HAL links");
         }
     }
 
